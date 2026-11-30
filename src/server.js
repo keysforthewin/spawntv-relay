@@ -761,6 +761,33 @@ stream.get("/s/:id/:file", (req, res) => {
   serveFile(req, res, s, file);
 });
 
+// A saved channel as one live MP4 (fragmented, no re-encode), for players with no HLS: Spawn 7's video texture is a plain <video>
+// element, and Chromium's plays MP4 but not .m3u8. One ffmpeg per viewer reads this relay's own playlist for the channel (which
+// starts the channel and keeps it alive, as any playlist reader does) and copies it into the response until the viewer leaves.
+stream.get("/c/:key/live.mp4", async (req, res) => {
+  const { key } = req.params;
+  const c = ID_RE.test(key) ? channels.get(key) : undefined;
+  if (!c) return res.status(404).end();
+  let s = streamOfChannel(key);
+  if (!s || !active(s)) s = channelStream(c);
+  if (!s) return res.status(503).set("Retry-After", String(CHANNEL_RETRY_SECONDS)).end();
+  s.lastSeen = Date.now();
+  if (s.status === "starting") await Promise.race([s.started, new Promise((r) => setTimeout(r, CHANNEL_WAIT_SECONDS * 1000))]);
+  if (s.status !== "live" && s.status !== "ended") return res.status(503).set("Retry-After", "5").end();
+  res.set({ "Content-Type": "video/mp4", "Cache-Control": "no-cache, no-store" });
+  if (req.method === "HEAD") return res.status(200).end();
+  const src = `http://127.0.0.1:${STREAM_PORT}/c/${key}/index.m3u8`;
+  const ff = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-live_start_index", "-3", "-i", src,
+    "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-bsf:a", "aac_adtstoasc",
+    "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
+  log(s, `mp4 viewer ${req.ip} on channel ${key.slice(0, 6)}`);
+  ff.stdout.pipe(res);
+  ff.stderr.on("data", (d) => log(s, `mp4 ffmpeg: ${String(d).trim().slice(0, 200)}`));
+  const stop = () => { if (ff.exitCode === null) ff.kill("SIGKILL"); };
+  req.on("close", stop);
+  ff.on("exit", () => { if (!res.writableEnded) res.end(); });
+});
+
 // A saved channel: its key is its address for good. The first playlist fetch after it went idle starts it and waits for it.
 stream.get("/c/:key/:file", async (req, res) => {
   const { key, file } = req.params;
