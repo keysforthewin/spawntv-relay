@@ -650,9 +650,16 @@ control.post("/streams", requirePassword, async (req, res) => {
 // URL saved twice is one channel. Its name is the given name, else what describe() finds: the streamer (Kick, Twitch, a live
 // YouTube, a YouTube channel), a YouTube video's title, a playlist's title.
 // A link that can't be read right now (a channel that is offline) is still saved, with `warning`.
+// Spawn 7 won't carry anything that looks like a link in a job's request body (a URL, a bare domain, a percent-encoded one), so the
+// Spawn 7 SpawnTV sends the channel's link as hex in `linkHex`: the link's UTF-8 bytes, two hex digits each. `url` still works.
+function linkFromHex(hex) {
+  const h = String(hex ?? "");
+  if (!h || h.length > 8192 || !/^(?:[0-9a-f]{2})+$/i.test(h)) return null;
+  return Buffer.from(h, "hex").toString("utf8");
+}
 control.post("/channels", requirePassword, async (req, res) => {
-  const url = parseUrl(req.body?.url);
-  if (!url) return res.status(400).json({ error: "url must be an http(s) URL" });
+  const url = parseUrl(req.body?.url ?? linkFromHex(req.body?.linkHex));
+  if (!url) return res.status(400).json({ error: "url (or linkHex) must be an http(s) URL" });
   const name = String(req.body?.name ?? "").trim().slice(0, 60);
   for (const c of channels.values()) if (c.url === url) {
     let changed = false, warning;
